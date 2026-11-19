@@ -70,7 +70,10 @@ along with values $A^\sigma = a^\sigma \cdot G$, $B^\sigma = b^\sigma \cdot G$ a
 
 In the current phase, a set of parties $\mathcal{P}_ 1 \subseteq \mathcal{P}_ 0^0 \cap \mathcal{P}^1_ 0$
 of size $N_1 \geq t$ wish to generate a threshold $t' = t$ sharing
-of a pre-signature.
+of a pre-signature. Any $t$ of them that answer suffice: shares are sent as they are,
+and each receiver interpolates over the first $t$ it holds.
+Only the parties that complete hold an output: a party in $\mathcal{P}_1$ that did not answer holds nothing.
+Each party's key share and triple shares must be evaluations at the same point.
 
 **Round 1:**
 
@@ -86,46 +89,33 @@ $$
 \end{aligned}
 $$
 
-3. Then, each $P_i$ linearizes their shares, setting:
+3. Each $P_i$ sets:
 
 $$
 \begin{aligned}
-(k'_i, d_i, \text{kd}_i) &\gets \lambda(\mathcal{P}_1)_i \cdot (k_i, d_i, \text{kd}_i)\cr
-(a'_i, b'_i, c'_i) &\gets \lambda(\mathcal{P}_1)_i \cdot (a_i, b_i, c_i)\cr
-x'_i &\gets \lambda(\mathcal{P}_1)_i \cdot x_i\cr
+&\text{ka}_i \gets k_i + a_i\cr
+&\text{xb}_i \gets x_i + b_i\cr
 \end{aligned}
 $$
 
-4. $\star$ Each $P_i$ sends $\text{kd}_i$ to every other party.
-5. Each $P_i$ sets:
-
-$$
-\begin{aligned}
-&\text{ka}_i \gets k'_i + a'_i\cr
-&\text{xb}_i \gets x'_i + b'_i\cr
-\end{aligned}
-$$
-
-6. $\star$ Each $P_i$ sends $\text{ka}_i$ and $\text{xb}_i$ to every other party.
+4. $\star$ Each $P_i$ sends $\text{kd}_i$, $\text{ka}_i$ and $\text{xb}_i$ to every other party, in one message.
 
 **Round 2:**
 
-1. $\bullet$ Each $P_i$ waits to receive $\text{kd}_j$ from each other $P_j$.
-2. Each $P_i$ sets $\text{kd} \gets \sum_j \text{kd}_j$.
-3. $\blacktriangle$ Each $P_i$ *asserts* that $\text{kd} \cdot G = \text{KD}$.
-4. $\bullet$ Each $P_i$ waits to receive $\text{ka}_j$ and $\text{xb}_j$ from from every other party $P_j$.
-5. Each $P_i$ sets $\text{ka} \gets \sum_j \text{ka}_j$ and $\text{xb} \gets \sum_j \text{xb}_j$.
-6. $\blacktriangle$ Each $P_i$ asserts that:
+1. $\bullet$ Each $P_i$ waits to receive $\text{kd}_j$, $\text{ka}_j$ and $\text{xb}_j$ from $t - 1$ other parties. Let $\mathcal{Q}$ be these parties and $P_i$.
+2. Each $P_i$ sets $\text{kd} \gets \sum_{j \in \mathcal{Q}} \lambda(\mathcal{Q})_j \cdot \text{kd}_j$, and $\text{ka}$ and $\text{xb}$ likewise.
+3. $\blacktriangle$ Each $P_i$ *asserts* that no $\text{kd}_j$ is zero and that:
 
 $$
 \begin{aligned}
+\text{kd} \cdot G &= \text{KD}\cr
 \text{ka} \cdot G &= K + A\cr
 \text{xb} \cdot G &= X + B
 \end{aligned}
 $$
 
-7. Each $P_i$ sets: $R \gets \frac{1}{\text{kd}} \cdot D$.
-8. Each $P_i$ sets $\sigma_i \gets \text{ka} \cdot x_i - \text{xb} \cdot a_i + c_i$, which is already threshold shared.
+4. Each $P_i$ sets: $R \gets \frac{1}{\text{kd}} \cdot D$.
+5. Each $P_i$ sets $\sigma_i \gets \text{ka} \cdot x_i - \text{xb} \cdot a_i + c_i$, which is already threshold shared.
 
 **Output:**
 The output is the presignature $(R, k, \sigma)$, with $k$ and $\sigma$

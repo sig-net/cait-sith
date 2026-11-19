@@ -1,7 +1,8 @@
 # Unreleased
 
-- Signing completes on the first `threshold` shares instead of waiting for every participant. Shares are sent unweighted and each receiver interpolates. Incompatible on the wire with earlier versions (a mixed run fails its check): upgrade all parties together.
-- `sign` takes the `threshold`, rejects a threshold below 2 and a participant list without the caller.
+- Presigning and signing complete on the first `threshold` shares instead of waiting for every participant. Shares are sent unweighted, presigning sends its three in one message, and each receiver interpolates. Incompatible on the wire with earlier versions: upgraded parties complete only among themselves. With fewer than `threshold` of them a signing run fails its check and a presigning run waits for the caller's timeout. Upgrade all parties together.
+- `presign` no longer takes `bt_participants` and `bt_id`: key and triple shares must sit under the same identifier. `sign` takes the `threshold`.
+- `presign` and `sign` reject a threshold below 2 and a participant list without the caller.
 - Removed `signature_share` and `combine_signature_shares`.
 - Alternate the multiplication sender role per session (id order, reversed for odd session ids). Incompatible with earlier versions: upgrade all parties together.
 

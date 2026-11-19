@@ -65,6 +65,8 @@ be at least as large as the previous threshold.
 
 Each phase can be run many times in advance, recording the information
 public information produced, as well as the list of parties which produced it.
+For presigning this is the list of parties that completed: a party that was asked
+but did not answer holds no output.
 Then, this output is consumed by having a set of parties use it
 for a subsequent phase.
 It's **critical** that the output is then destroyed, so that no other
