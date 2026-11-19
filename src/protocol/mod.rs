@@ -190,6 +190,43 @@ pub fn run_protocol<T>(
     Ok(out)
 }
 
+/// Like [run_protocol()], except that a failing participant does not end the run.
+#[cfg(test)]
+pub(crate) fn run_protocol_results<T>(
+    mut ps: Vec<(Participant, Box<dyn Protocol<Output = T>>)>,
+) -> Vec<(Participant, Result<T, ProtocolError>)> {
+    let indices: HashMap<Participant, usize> =
+        ps.iter().enumerate().map(|(i, (p, _))| (*p, i)).collect();
+
+    let size = ps.len();
+    let mut out = Vec::with_capacity(size);
+    while out.len() < size {
+        for i in 0..size {
+            let from = ps[i].0;
+            loop {
+                match ps[i].1.poke() {
+                    Ok(Action::Wait) => break,
+                    Ok(Action::SendMany(m)) => {
+                        for j in (0..size).filter(|j| *j != i) {
+                            ps[j].1.message(from, m.clone());
+                        }
+                    }
+                    Ok(Action::SendPrivate(to, m)) => ps[indices[&to]].1.message(from, m),
+                    Ok(Action::Return(r)) => {
+                        out.push((from, Ok(r)));
+                        break;
+                    }
+                    Err(e) => {
+                        out.push((from, Err(e)));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Like [run_protocol()], except for just two parties.
 ///
 /// This is more useful for testing two party protocols with assymetric results,

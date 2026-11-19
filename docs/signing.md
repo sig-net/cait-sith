@@ -70,8 +70,9 @@ along with values $A^\sigma = a^\sigma \cdot G$, $B^\sigma = b^\sigma \cdot G$ a
 
 In the current phase, a set of parties $\mathcal{P}_ 1 \subseteq \mathcal{P}_ 0^0 \cap \mathcal{P}^1_ 0$
 of size $N_1 \geq t$ wish to generate a threshold $t' = t$ sharing
-of a pre-signature. Any $t$ of them that answer suffice: shares are sent as they are,
-and each receiver interpolates over the first $t$ it holds.
+of a pre-signature. Any $t$ correct shares suffice: shares are sent as they are,
+and each receiver interpolates over $t$ of those it holds.
+One wrong share among a receiver's first $t$ is tolerated once a further correct share arrives.
 Only the parties that complete hold an output: a party in $\mathcal{P}_1$ that did not answer holds nothing.
 Each party's key share and triple shares must be evaluations at the same point.
 
@@ -104,7 +105,7 @@ $$
 
 1. $\bullet$ Each $P_i$ waits to receive $\text{kd}_j$, $\text{ka}_j$ and $\text{xb}_j$ from $t - 1$ other parties. Let $\mathcal{Q}$ be these parties and $P_i$.
 2. Each $P_i$ sets $\text{kd} \gets \sum_{j \in \mathcal{Q}} \lambda(\mathcal{Q})_j \cdot \text{kd}_j$, and $\text{ka}$ and $\text{xb}$ likewise.
-3. $\blacktriangle$ Each $P_i$ *asserts* that no $\text{kd}_j$ is zero and that:
+3. $\blacktriangle$ Each $P_i$ *checks* that no $\text{kd}_j$ is zero and that the following hold; see *Retrying* below.
 
 $$
 \begin{aligned}
@@ -113,6 +114,11 @@ $$
 \text{xb} \cdot G &= X + B
 \end{aligned}
 $$
+
+**Retrying:** when the check fails, $P_i$ keeps receiving. For each further message it
+replaces, in turn, each message of its first $t$ except its own, and checks again.
+It continues with the first set that passes, and aborts once every party in
+$\mathcal{P}_1$ has answered and no set passed. No opened value is used before the check passed.
 
 4. Each $P_i$ sets: $R \gets \frac{1}{\text{kd}} \cdot D$.
 5. Each $P_i$ sets $\sigma_i \gets \text{ka} \cdot x_i - \text{xb} \cdot a_i + c_i$, which is already threshold shared.
@@ -129,8 +135,8 @@ $k$, $\sigma$ being shared with a threshold of $t$.
 
 In the signing phase, a group of parties $\mathcal{P}_2 \subseteq \mathcal{P}_1$ of size $\geq t$ consumes this presignature
 to sign a message $m$, and at least $t$ of them must hold an output of that presigning run.
-Any $t$ of them that answer suffice: shares are sent as they are,
-and each receiver interpolates over the first $t$ it holds.
+Any $t$ correct shares suffice: shares are sent as they are,
+and each receiver interpolates over $t$ of those it holds, retrying as in presigning when the check fails.
 Presigning and signing both start at the first waitpoint of the shared channel,
 so their messages must travel in separate sessions.
 
@@ -143,7 +149,7 @@ so their messages must travel in separate sessions.
 
 1. $\bullet$ Each $P_i$ waits to receive $s_j$ from $t - 1$ other parties. Let $\mathcal{Q}$ be these parties and $P_i$.
 2. Each $P_i$ sets $s \gets \sum_{j \in \mathcal{Q}} \lambda(\mathcal{Q})_j \cdot s_j$.
-3. $\blacktriangle$ Each $P_i$ *asserts* that $(R, s)$ is a valid ECDSA signature for $m$.
+3. $\blacktriangle$ Each $P_i$ *checks* that $(R, s)$ is a valid ECDSA signature for $m$, retrying with further shares otherwise.
 4. Each $P_i$ outputs $(R, s)$.
 
 **Output**

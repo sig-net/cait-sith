@@ -128,7 +128,7 @@ async fn do_presign<C: CSCurve>(
 /// This work does depend on the private key though, and it's crucial
 /// that a presignature is never reused.
 ///
-/// Completes on the first `threshold` shares of the opened values, out of `participants`.
+/// Completes on `threshold` shares that pass the checks; tolerates one wrong share among the first.
 /// The key share and both triple shares must be `me`'s shares under the same identifier.
 pub fn presign<C: CSCurve>(
     participants: &[Participant],
@@ -178,7 +178,11 @@ mod test {
     use super::*;
     use rand_core::OsRng;
 
-    use crate::{math::Polynomial, protocol::run_protocol, triples};
+    use crate::{
+        math::Polynomial,
+        protocol::{run_protocol, run_protocol_results},
+        triples,
+    };
 
     use k256::{ProjectivePoint, Scalar, Secp256k1};
 
@@ -341,5 +345,23 @@ mod test {
         assert!(try_presign(&all, 1).is_err());
         assert!(try_presign(&all[1..], 2).is_err());
         assert!(try_presign(&all, 2).is_ok());
+    }
+
+    #[test]
+    fn honest_participants_presign_despite_one_wrong_share() {
+        for wrong in [Wrong::Kd, Wrong::Xb] {
+            for corrupted in 0..5 {
+                let (x, protocols) = protocols(5, 3, &[0, 1, 2, 3, 4], Some((corrupted, wrong)));
+                let mut honest = Vec::new();
+                for (p, result) in run_protocol_results(protocols) {
+                    if p == Participant::from(corrupted) {
+                        assert!(result.is_err());
+                    } else {
+                        honest.push((p, result.unwrap()));
+                    }
+                }
+                check(x, 3, &honest);
+            }
+        }
     }
 }

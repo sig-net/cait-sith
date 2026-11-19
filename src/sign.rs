@@ -94,7 +94,7 @@ async fn do_sign<C: CSCurve>(
 /// this function. Allowing the signing of arbitrary scalars *is* a security risk,
 /// and this function only tolerates this risk to allow for genericity.
 ///
-/// Completes on the first `threshold` shares, our own included, out of `participants`.
+/// Completes on `threshold` shares that verify, our own included; tolerates one wrong share.
 pub fn sign<C: CSCurve>(
     participants: &[Participant],
     me: Participant,
@@ -152,7 +152,7 @@ mod test {
     use crate::{
         compat::scalar_hash,
         math::Polynomial,
-        protocol::{run_protocol, Action},
+        protocol::{run_protocol, run_protocol_results, Action},
     };
 
     use super::*;
@@ -303,5 +303,20 @@ mod test {
             panic!("expected a signature");
         };
         verify(&public_key, &sig).unwrap();
+    }
+
+    #[test]
+    fn honest_participants_sign_despite_one_wrong_share() -> Result<(), Box<dyn Error>> {
+        for corrupted in 0..5 {
+            let (public_key, protocols) = protocols(5, 3, &[0, 1, 2, 3, 4], Some(corrupted));
+            for (p, result) in run_protocol_results(protocols) {
+                if p == Participant::from(corrupted) {
+                    assert!(result.is_err());
+                } else {
+                    verify(&public_key, &result?)?;
+                }
+            }
+        }
+        Ok(())
     }
 }
