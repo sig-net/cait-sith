@@ -3,11 +3,12 @@ use subtle::ConditionallySelectable;
 
 use crate::{
     compat::{self, CSCurve},
-    participants::{ParticipantCounter, ParticipantList},
+    participants::ParticipantList,
     protocol::{
         internal::{make_protocol, Context, SharedChannel},
         InitializationError, Participant, Protocol, ProtocolError,
     },
+    threshold::{interpolate_zero, recv_open},
     PresignOutput,
 };
 
@@ -48,104 +49,40 @@ async fn do_sign<C: CSCurve>(
     mut chan: SharedChannel,
     participants: ParticipantList,
     me: Participant,
+    threshold: usize,
     public_key: C::AffinePoint,
     presignature: PresignOutput<C>,
     msg_hash: C::Scalar,
 ) -> Result<FullSignature<C>, ProtocolError> {
     // Spec 1.1
-    let lambda = participants.lagrange::<C>(me);
-    let k_i = lambda * presignature.k;
+    let r = compat::x_coordinate::<C>(&presignature.big_r);
+    let s_i: ScalarPrimitive<C> = (msg_hash * presignature.k + r * presignature.sigma).into();
 
     // Spec 1.2
-    let sigma_i = lambda * presignature.sigma;
-
-    // Spec 1.3
-    let r = compat::x_coordinate::<C>(&presignature.big_r);
-    let s_i: C::Scalar = msg_hash * k_i + r * sigma_i;
-
-    // Spec 1.4
     let wait0 = chan.next_waitpoint();
-    {
-        let s_i: ScalarPrimitive<C> = s_i.into();
-        chan.send_many(wait0, &s_i).await;
-    }
+    chan.send_many(wait0, &s_i).await;
 
-    // Spec 2.1 + 2.2
-    let mut seen = ParticipantCounter::new(&participants);
-    let mut s: C::Scalar = s_i;
-    seen.put(me);
-    while !seen.full() {
-        let (from, s_j): (_, ScalarPrimitive<C>) = chan.recv(wait0).await?;
-        if !seen.put(from) {
-            continue;
-        }
-        s += C::Scalar::from(s_j)
-    }
-
-    // Spec 2.3
-    // Optionally, normalize s
-    s.conditional_assign(&(-s), s.is_high());
-    let sig = FullSignature {
-        big_r: presignature.big_r,
-        s,
-    };
-    if !sig.verify(&public_key, &msg_hash) {
-        return Err(ProtocolError::AssertionFailed(
-            "signature failed to verify".to_string(),
-        ));
-    }
-
-    // Spec 2.4
-    Ok(sig)
-}
-
-pub fn signature_share<C: CSCurve>(
-    participants: Vec<Participant>,
-    me: Participant,
-    // public_key: C::AffinePoint,
-    presignature: PresignOutput<C>,
-    msg_hash: C::Scalar,
-) -> Result<C::Scalar, ProtocolError> {
-    let p_list = ParticipantList::new(&participants).unwrap();
-    // Spec 1.1
-    let lambda = p_list.lagrange::<C>(me);
-    let k_i = lambda * presignature.k;
-
-    // Spec 1.2
-    let sigma_i = lambda * presignature.sigma;
-
-    // Spec 1.3
-    let r = compat::x_coordinate::<C>(&presignature.big_r);
-    let s_i: C::Scalar = msg_hash * k_i + r * sigma_i;
-
-    Ok(s_i)
-}
-
-pub async fn combine_signature_shares<C: CSCurve>(
-    shares: Vec<C::Scalar>,
-    public_key: C::AffinePoint,
-    // presignature: PresignOutput<C>,
-    presignature_big_r: C::AffinePoint,
-    msg_hash: C::Scalar,
-) -> Result<FullSignature<C>, ProtocolError> {
-    let mut s: C::Scalar = shares[0].into();
-    for s_j in shares.iter().skip(1) {
-        s += C::Scalar::from(*s_j)
-    }
-
-    // Spec 2.3
-    // Optionally, normalize s
-    s.conditional_assign(&(-s), s.is_high());
-    let sig = FullSignature {
-        // big_r: presignature.big_r,
-        big_r: presignature_big_r,
-        s,
-    };
-    if !sig.verify(&public_key, &msg_hash) {
-        return Err(ProtocolError::AssertionFailed(
-            "signature failed to verify".to_string(),
-        ));
-    }
+    // Spec 2.1 + 2.2 + 2.3
+    let sig = recv_open(
+        &chan,
+        wait0,
+        &participants,
+        threshold,
+        (me, s_i),
+        |shares| {
+            let mut s =
+                interpolate_zero::<C>(shares.iter().map(|(p, s_j)| (*p, (*s_j).into()))).ok()?;
+            // Optionally, normalize s
+            s.conditional_assign(&(-s), s.is_high());
+            let sig = FullSignature {
+                big_r: presignature.big_r,
+                s,
+            };
+            sig.verify(&public_key, &msg_hash).then_some(sig)
+        },
+    )
+    .await
+    .ok_or_else(|| ProtocolError::AssertionFailed("signature failed to verify".to_string()))?;
 
     // Spec 2.4
     Ok(sig)
@@ -156,9 +93,12 @@ pub async fn combine_signature_shares<C: CSCurve>(
 /// **WARNING** You must absolutely hash an actual message before passing it to
 /// this function. Allowing the signing of arbitrary scalars *is* a security risk,
 /// and this function only tolerates this risk to allow for genericity.
+///
+/// Completes on the first `threshold` shares, our own included, out of `participants`.
 pub fn sign<C: CSCurve>(
     participants: &[Participant],
     me: Participant,
+    threshold: usize,
     public_key: C::AffinePoint,
     presignature: PresignOutput<C>,
     msg_hash: C::Scalar,
@@ -169,16 +109,28 @@ pub fn sign<C: CSCurve>(
             participants.len()
         )));
     };
+    if threshold < 2 || threshold > participants.len() {
+        return Err(InitializationError::BadParameters(
+            "threshold must be >= 2 and <= participant count".to_string(),
+        ));
+    }
 
     let participants = ParticipantList::new(participants).ok_or_else(|| {
         InitializationError::BadParameters("participant list cannot contain duplicates".to_string())
     })?;
+
+    if !participants.contains(me) {
+        return Err(InitializationError::BadParameters(
+            "participant list must contain me".to_string(),
+        ));
+    }
 
     let ctx = Context::new();
     let fut = do_sign(
         ctx.shared_channel(),
         participants,
         me,
+        threshold,
         public_key,
         presignature,
         msg_hash,
@@ -197,60 +149,159 @@ mod test {
     };
     use rand_core::OsRng;
 
-    use crate::{compat::scalar_hash, math::Polynomial, protocol::run_protocol};
+    use crate::{
+        compat::scalar_hash,
+        math::Polynomial,
+        protocol::{run_protocol, Action},
+    };
 
     use super::*;
 
-    #[test]
-    fn test_sign() -> Result<(), Box<dyn Error>> {
-        let threshold = 2;
-        let msg = b"hello?";
+    const MSG: &[u8] = b"hello?";
 
-        // Run 4 times for flakiness reasons
-        for _ in 0..4 {
-            let f = Polynomial::<Secp256k1>::random(&mut OsRng, threshold);
-            let x = f.evaluate_zero();
-            let public_key = (ProjectivePoint::GENERATOR * x).to_affine();
+    #[allow(clippy::type_complexity)]
+    type Protocols = Vec<(
+        Participant,
+        Box<dyn Protocol<Output = FullSignature<Secp256k1>>>,
+    )>;
 
-            let g = Polynomial::<Secp256k1>::random(&mut OsRng, threshold);
+    /// Builds `sign` for the `running` participants out of `n`, over a dealt presignature.
+    fn protocols(
+        n: u32,
+        threshold: usize,
+        running: &[u32],
+        corrupted: Option<u32>,
+    ) -> (PublicKey, Protocols) {
+        let f = Polynomial::<Secp256k1>::random(&mut OsRng, threshold);
+        let x = f.evaluate_zero();
+        let public_key = (ProjectivePoint::GENERATOR * x).to_affine();
 
-            let k: Scalar = g.evaluate_zero();
-            let big_k = (ProjectivePoint::GENERATOR * k.invert().unwrap()).to_affine();
+        let g = Polynomial::<Secp256k1>::random(&mut OsRng, threshold);
+        let k: Scalar = g.evaluate_zero();
+        let big_r = (ProjectivePoint::GENERATOR * k.invert().unwrap()).to_affine();
+        let h = Polynomial::<Secp256k1>::extend_random(&mut OsRng, threshold, &(k * x));
 
-            let sigma = k * x;
-
-            let h = Polynomial::<Secp256k1>::extend_random(&mut OsRng, threshold, &sigma);
-
-            let participants = vec![Participant::from(0u32), Participant::from(1u32)];
-            #[allow(clippy::type_complexity)]
-            let mut protocols: Vec<(
-                Participant,
-                Box<dyn Protocol<Output = FullSignature<Secp256k1>>>,
-            )> = Vec::with_capacity(participants.len());
-            for p in &participants {
-                let p_scalar = p.scalar::<Secp256k1>();
-                let presignature = PresignOutput {
-                    big_r: big_k,
-                    k: g.evaluate(&p_scalar),
-                    sigma: h.evaluate(&p_scalar),
-                };
-                let protocol = sign(
-                    &participants,
-                    *p,
-                    public_key,
-                    presignature,
-                    scalar_hash(msg),
-                )?;
-                protocols.push((*p, Box::new(protocol)));
+        let participants: Vec<_> = (0..n).map(Participant::from).collect();
+        let mut protocols: Protocols = Vec::with_capacity(running.len());
+        for &i in running {
+            let p = Participant::from(i);
+            let p_scalar = p.scalar::<Secp256k1>();
+            let mut presignature = PresignOutput {
+                big_r,
+                k: g.evaluate(&p_scalar),
+                sigma: h.evaluate(&p_scalar),
+            };
+            if corrupted == Some(i) {
+                presignature.sigma += Scalar::ONE;
             }
+            let protocol = sign(
+                &participants,
+                p,
+                threshold,
+                public_key,
+                presignature,
+                scalar_hash(MSG),
+            )
+            .unwrap();
+            protocols.push((p, Box::new(protocol)));
+        }
+        (PublicKey::from_affine(public_key).unwrap(), protocols)
+    }
 
-            let result = run_protocol(protocols)?;
-            let sig = result[0].1.clone();
-            let sig =
-                Signature::from_scalars(compat::x_coordinate::<Secp256k1>(&sig.big_r), sig.s)?;
-            VerifyingKey::from(&PublicKey::from_affine(public_key).unwrap())
-                .verify(&msg[..], &sig)?;
+    fn verify(
+        public_key: &PublicKey,
+        sig: &FullSignature<Secp256k1>,
+    ) -> Result<(), Box<dyn Error>> {
+        let sig = Signature::from_scalars(compat::x_coordinate::<Secp256k1>(&sig.big_r), sig.s)?;
+        Ok(VerifyingKey::from(public_key).verify(MSG, &sig)?)
+    }
+
+    fn run(
+        n: u32,
+        threshold: usize,
+        running: &[u32],
+        corrupted: Option<u32>,
+    ) -> Result<(), Box<dyn Error>> {
+        let (public_key, protocols) = protocols(n, threshold, running, corrupted);
+        let result = run_protocol(protocols)?;
+        assert_eq!(result.len(), running.len());
+        for (_, sig) in result {
+            verify(&public_key, &sig)?;
         }
         Ok(())
+    }
+
+    #[test]
+    fn test_sign() -> Result<(), Box<dyn Error>> {
+        // Run 4 times for flakiness reasons
+        for _ in 0..4 {
+            run(2, 2, &[0, 1], None)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn signs_when_only_threshold_participants_answer() -> Result<(), Box<dyn Error>> {
+        run(5, 3, &[0, 2, 4], None)
+    }
+
+    #[test]
+    fn signs_when_more_than_threshold_participants_answer() -> Result<(), Box<dyn Error>> {
+        run(5, 3, &[0, 1, 2, 3, 4], None)
+    }
+
+    #[test]
+    fn fails_when_every_answer_is_needed_and_one_is_wrong() {
+        assert!(run(3, 3, &[0, 1, 2], Some(1)).is_err());
+    }
+
+    #[test]
+    fn rejects_a_threshold_below_two_and_a_list_without_me() {
+        let all: Vec<_> = (0..3u32).map(Participant::from).collect();
+        let presignature = || PresignOutput::<Secp256k1> {
+            big_r: ProjectivePoint::GENERATOR.to_affine(),
+            k: Scalar::ONE,
+            sigma: Scalar::ONE,
+        };
+        let public_key = ProjectivePoint::GENERATOR.to_affine();
+        let try_sign = |participants: &[Participant], threshold| {
+            sign(
+                participants,
+                all[0],
+                threshold,
+                public_key,
+                presignature(),
+                scalar_hash(MSG),
+            )
+            .map(|_| ())
+        };
+        assert!(try_sign(&all, 0).is_err());
+        assert!(try_sign(&all, 1).is_err());
+        assert!(try_sign(&all[1..], 2).is_err());
+        assert!(try_sign(&all, 2).is_ok());
+    }
+
+    #[test]
+    fn ignores_undecodable_messages_and_unknown_senders() {
+        let (public_key, mut protocols) = protocols(3, 2, &[0, 1], None);
+        let (other, mut sender) = protocols.pop().unwrap();
+        let (_, mut receiver) = protocols.pop().unwrap();
+        let Action::SendMany(share) = sender.poke().unwrap() else {
+            panic!("expected a share");
+        };
+        assert!(matches!(receiver.poke().unwrap(), Action::SendMany(_)));
+
+        let mut truncated = share.clone();
+        truncated.truncate(share.len() - 3);
+        receiver.message(Participant::from(77u32), truncated.clone());
+        receiver.message(other, truncated);
+        receiver.message(Participant::from(77u32), share.clone());
+        assert!(matches!(receiver.poke().unwrap(), Action::Wait));
+
+        receiver.message(other, share);
+        let Action::Return(sig) = receiver.poke().unwrap() else {
+            panic!("expected a signature");
+        };
+        verify(&public_key, &sig).unwrap();
     }
 }

@@ -317,6 +317,7 @@ fn main() {
         sign(
             &participants,
             p,
+            args.parties as usize,
             shares[&p].public_key,
             presignatures[&p].clone(),
             scalar_hash(b"hello world"),

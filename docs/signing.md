@@ -138,19 +138,21 @@ generate a presignature $(R, k, \sigma)$, with the values
 $k$, $\sigma$ being shared with a threshold of $t$.
 
 In the signing phase, a group of parties $\mathcal{P}_2 \subseteq \mathcal{P}_1$ of size $\geq t$ consumes this presignature
-to sign a message $m$.
+to sign a message $m$, and at least $t$ of them must hold an output of that presigning run.
+Any $t$ of them that answer suffice: shares are sent as they are,
+and each receiver interpolates over the first $t$ it holds.
+Presigning and signing both start at the first waitpoint of the shared channel,
+so their messages must travel in separate sessions.
 
 **Round 1:**
 
-1. Each $P_i$ linearizes their share of $k$, setting $k_i \gets \lambda(\mathcal{P}_2)_i \cdot k_i$.
-2. Each $P_i$ linearizes their share of $\sigma$, setting $\sigma_i \gets \lambda(\mathcal{P}_2)_i \cdot \sigma_i$.
-3. Each $P_i$ sets $s_i \gets \text{Hash}(M) \cdot k_i + h(R) \sigma_i$.
-4. $\star$ Each $P_i$ sends $s_i$ to every other party.
+1. Each $P_i$ sets $s_i \gets \text{Hash}(M) \cdot k_i + h(R) \sigma_i$.
+2. $\star$ Each $P_i$ sends $s_i$ to every other party.
 
 **Round 2:**
 
-1. $\bullet$ Each $P_i$ waits to receive $s_j$ from every other party.
-2. Each $P_i$ sets $s \gets \sum_{j \in [N]} s_j$.
+1. $\bullet$ Each $P_i$ waits to receive $s_j$ from $t - 1$ other parties. Let $\mathcal{Q}$ be these parties and $P_i$.
+2. Each $P_i$ sets $s \gets \sum_{j \in \mathcal{Q}} \lambda(\mathcal{Q})_j \cdot s_j$.
 3. $\blacktriangle$ Each $P_i$ *asserts* that $(R, s)$ is a valid ECDSA signature for $m$.
 4. Each $P_i$ outputs $(R, s)$.
 

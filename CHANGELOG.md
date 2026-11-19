@@ -1,5 +1,8 @@
 # Unreleased
 
+- Signing completes on the first `threshold` shares instead of waiting for every participant. Shares are sent unweighted and each receiver interpolates. Incompatible on the wire with earlier versions (a mixed run fails its check): upgrade all parties together.
+- `sign` takes the `threshold`, rejects a threshold below 2 and a participant list without the caller.
+- Removed `signature_share` and `combine_signature_shares`.
 - Alternate the multiplication sender role per session (id order, reversed for odd session ids). Incompatible with earlier versions: upgrade all parties together.
 
 # 0.8.0

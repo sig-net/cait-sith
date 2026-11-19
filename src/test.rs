@@ -77,6 +77,7 @@ fn run_presign(
 #[allow(clippy::type_complexity)]
 fn run_sign(
     participants: Vec<(Participant, PresignOutput<Secp256k1>)>,
+    threshold: usize,
     public_key: AffinePoint,
     msg: &[u8],
 ) -> Vec<(Participant, FullSignature<Secp256k1>)> {
@@ -91,6 +92,7 @@ fn run_sign(
         let protocol = sign(
             &participant_list,
             p,
+            threshold,
             public_key,
             presign_out,
             scalar_hash(msg),
@@ -127,5 +129,5 @@ fn test_e2e() {
 
     let msg = b"hello world";
 
-    run_sign(presign_result, public_key, msg);
+    run_sign(presign_result, t, public_key, msg);
 }
