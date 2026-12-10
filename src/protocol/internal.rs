@@ -392,6 +392,10 @@ impl PrivateChannel {
         self.header.next_waitpoint()
     }
 
+    pub fn peer(&self) -> Participant {
+        self.to
+    }
+
     pub async fn send<T: Serialize>(&self, waitpoint: Waitpoint, data: &T) {
         self.comms
             .send_private(self.header.with_waitpoint(waitpoint), self.to, data)
