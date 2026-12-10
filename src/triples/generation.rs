@@ -17,7 +17,7 @@ use crate::{
     serde::encode,
 };
 
-use super::{multiplication::multiplication, TriplePub, TripleShare};
+use super::{check_len, multiplication::multiplication, TriplePub, TripleShare};
 
 /// The output of running the triple generation protocol.
 pub type TripleGenerationOutput<C> = (TripleShare<C>, TriplePub<C>);
@@ -514,11 +514,14 @@ async fn do_generation_many<C: CSCurve, const N: usize>(
         all_commitments_vec.push(m);
     }
 
-    while all_commitments_vec
-        .iter()
-        .any(|all_commitments| !all_commitments.full())
-    {
+    let mut seen = ParticipantCounter::new(&participants);
+    seen.put(me);
+    while !seen.full() {
         let (from, commitments): (_, Vec<_>) = chan.recv(wait0).await?;
+        if !seen.put(from) {
+            continue;
+        }
+        check_len(&commitments, N, from)?;
         for i in 0..N {
             all_commitments_vec[i].put(from, commitments[i]);
         }
@@ -636,7 +639,7 @@ async fn do_generation_many<C: CSCurve, const N: usize>(
     }
 
     // Spec 3.1 + 3.2
-    let mut seen = ParticipantCounter::new(&participants);
+    seen.clear();
     seen.put(me);
     while !seen.full() {
         let (from, confirmation): (_, Vec<Digest>) = chan.recv(wait1).await?;
@@ -688,6 +691,12 @@ async fn do_generation_many<C: CSCurve, const N: usize>(
         if !seen.put(from) {
             continue;
         }
+        check_len(&their_big_e_v, N, from)?;
+        check_len(&their_big_f_v, N, from)?;
+        check_len(&their_big_l_v, N, from)?;
+        check_len(&their_randomizers, N, from)?;
+        check_len(&their_phi_proof0_v, N, from)?;
+        check_len(&their_phi_proof1_v, N, from)?;
 
         for i in 0..N {
             let all_commitments = &all_commitments_vec[i];
@@ -761,6 +770,8 @@ async fn do_generation_many<C: CSCurve, const N: usize>(
         if !seen.put(from) {
             continue;
         }
+        check_len(&a_j_i_v, N, from)?;
+        check_len(&b_j_i_v, N, from)?;
         for i in 0..N {
             let a_j_i = &a_j_i_v[i];
             let b_j_i = &b_j_i_v[i];
@@ -829,6 +840,8 @@ async fn do_generation_many<C: CSCurve, const N: usize>(
         if !seen.put(from) {
             continue;
         }
+        check_len(&big_c_j_v, N, from)?;
+        check_len(&their_phi_proofs, N, from)?;
         for i in 0..N {
             let big_e_j_zero = &big_e_j_zero_v[i];
             let big_f = &big_f_v[i];
@@ -926,6 +939,8 @@ async fn do_generation_many<C: CSCurve, const N: usize>(
         if !seen.put(from) {
             continue;
         }
+        check_len(&their_hat_big_c_i_points, N, from)?;
+        check_len(&their_phi_proofs, N, from)?;
         for i in 0..N {
             let their_hat_big_c = their_hat_big_c_i_points[i].to_projective();
             let their_phi_proof = &their_phi_proofs[i];
@@ -970,6 +985,7 @@ async fn do_generation_many<C: CSCurve, const N: usize>(
         if !seen.put(from) {
             continue;
         }
+        check_len(&c_j_i_v, N, from)?;
         for i in 0..N {
             let c_j_i = c_j_i_v[i];
             c_i_v[i] += C::Scalar::from(c_j_i);
@@ -1082,8 +1098,12 @@ mod test {
     use k256::{ProjectivePoint, Secp256k1};
 
     use crate::{
+        crypto::Commitment,
         participants::ParticipantList,
-        protocol::{run_protocol, Participant, Protocol, ProtocolError},
+        protocol::{
+            internal::{make_protocol, Context},
+            run_protocol, Participant, Protocol, ProtocolError,
+        },
         triples::generate_triple,
     };
 
@@ -1203,5 +1223,42 @@ mod test {
         assert_eq!(a * b, c);
 
         Ok(())
+    }
+
+    #[test]
+    fn test_triple_generation_many_rejects_short_commitments() {
+        let participants = vec![
+            Participant::from(0u32),
+            Participant::from(1u32),
+            Participant::from(2u32),
+        ];
+        let threshold = 3;
+
+        #[allow(clippy::type_complexity)]
+        let mut protocols: Vec<(
+            Participant,
+            Box<dyn Protocol<Output = TripleGenerationOutputMany<Secp256k1>>>,
+        )> = Vec::with_capacity(participants.len());
+
+        // Node 0 sends no commitments at the first waitpoint.
+        let ctx = Context::new();
+        let fut = {
+            let ctx = ctx.clone();
+            async move {
+                let mut chan = ctx.shared_channel();
+                let wait0 = chan.next_waitpoint();
+                chan.send_many(wait0, &Vec::<Commitment>::new()).await;
+                std::future::pending().await
+            }
+        };
+        protocols.push((participants[0], Box::new(make_protocol(ctx, fut))));
+        for &p in &participants[1..] {
+            let protocol =
+                generate_triple_many::<Secp256k1, 2>(&participants, p, threshold).unwrap();
+            protocols.push((p, Box::new(protocol)));
+        }
+
+        let result = run_protocol(protocols);
+        assert!(matches!(result, Err(ProtocolError::AssertionFailed(_))));
     }
 }
