@@ -1096,13 +1096,14 @@ pub fn generate_triple_many<C: CSCurve, const N: usize>(
 #[cfg(test)]
 mod test {
     use k256::{ProjectivePoint, Secp256k1};
+    use rand_core::OsRng;
 
     use crate::{
-        crypto::Commitment,
+        crypto::{commit, Commitment},
         participants::ParticipantList,
         protocol::{
             internal::{make_protocol, Context},
-            run_protocol, Participant, Protocol, ProtocolError,
+            run_protocol, Action, MessageData, Participant, Protocol, ProtocolError,
         },
         triples::generate_triple,
     };
@@ -1260,5 +1261,76 @@ mod test {
 
         let result = run_protocol(protocols);
         assert!(matches!(result, Err(ProtocolError::AssertionFailed(_))));
+    }
+
+    fn commitments(n: usize) -> Vec<Commitment> {
+        (0..n).map(|_| commit(&mut OsRng, &()).0).collect()
+    }
+
+    /// The wait0 broadcasts of a node that sends each batch in turn.
+    fn wait0_messages(batches: Vec<Vec<Commitment>>) -> Vec<MessageData> {
+        let n = batches.len();
+        let ctx = Context::new();
+        let fut = {
+            let ctx = ctx.clone();
+            async move {
+                let mut chan = ctx.shared_channel();
+                let wait0 = chan.next_waitpoint();
+                for batch in &batches {
+                    chan.send_many(wait0, batch).await;
+                }
+                std::future::pending::<Result<(), ProtocolError>>().await
+            }
+        };
+        let mut protocol = make_protocol(ctx, fut);
+        (0..n)
+            .map(|_| match protocol.poke().unwrap() {
+                Action::SendMany(m) => m,
+                _ => panic!("expected a broadcast"),
+            })
+            .collect()
+    }
+
+    fn poke_until_wait(protocol: &mut impl Protocol) -> Result<(), ProtocolError> {
+        while !matches!(protocol.poke()?, Action::Wait) {}
+        Ok(())
+    }
+
+    #[test]
+    fn test_triple_generation_many_rejects_long_commitments() {
+        let participants = vec![
+            Participant::from(0u32),
+            Participant::from(1u32),
+            Participant::from(2u32),
+        ];
+        let mut node1 =
+            generate_triple_many::<Secp256k1, 2>(&participants, participants[1], 3).unwrap();
+        poke_until_wait(&mut node1).unwrap();
+
+        // Node 0 sends three commitments for a batch of two.
+        for m in wait0_messages(vec![commitments(3)]) {
+            node1.message(participants[0], m);
+        }
+        let result = poke_until_wait(&mut node1);
+        assert!(matches!(result, Err(ProtocolError::AssertionFailed(_))));
+    }
+
+    #[test]
+    fn test_triple_generation_many_skips_repeat_sender_at_wait0() {
+        let participants = vec![
+            Participant::from(0u32),
+            Participant::from(1u32),
+            Participant::from(2u32),
+        ];
+        let mut node1 =
+            generate_triple_many::<Secp256k1, 2>(&participants, participants[1], 3).unwrap();
+        poke_until_wait(&mut node1).unwrap();
+
+        // Node 0 sends a valid batch, then a short one that must be skipped.
+        let mut messages = wait0_messages(vec![commitments(2), commitments(1)]).into_iter();
+        node1.message(participants[0], messages.next().unwrap());
+        poke_until_wait(&mut node1).unwrap();
+        node1.message(participants[0], messages.next().unwrap());
+        assert!(poke_until_wait(&mut node1).is_ok());
     }
 }
