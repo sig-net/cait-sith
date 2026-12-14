@@ -1,5 +1,6 @@
 # Unreleased
 
+- Reject batch triple generation and batch random OT messages with the wrong number of elements.
 - Alternate the multiplication sender role per session (id order, reversed for odd session ids). Incompatible with earlier versions: upgrade all parties together.
 
 # 0.8.0

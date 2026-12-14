@@ -15,7 +15,10 @@ use crate::{
     serde::encode,
 };
 
-use super::bits::{BitMatrix, BitVector, SquareBitMatrix, SEC_PARAM_8};
+use super::{
+    bits::{BitMatrix, BitVector, SquareBitMatrix, SEC_PARAM_8},
+    check_len,
+};
 
 const BATCH_RANDOM_OT_HASH: &[u8] = b"cait-sith v0.8.0 batch ROT";
 
@@ -111,6 +114,7 @@ pub async fn batch_random_ot_sender_many<C: CSCurve, const N: usize>(
         ctx.spawn(async move {
             let wait0 = chan.next_waitpoint();
             let big_x_i_affine_v: Vec<SerializablePoint<C>> = chan.recv(wait0).await?;
+            check_len(&big_x_i_affine_v, N, chan.peer())?;
 
             let mut ret = vec![];
             for j in 0..N {
@@ -198,6 +202,7 @@ pub async fn batch_random_ot_receiver_many<C: CSCurve, const N: usize>(
     // Step 3
     let wait0 = chan.next_waitpoint();
     let big_y_affine_v: Vec<SerializablePoint<C>> = chan.recv(wait0).await?;
+    check_len(&big_y_affine_v, N, chan.peer())?;
 
     let mut big_y_v = vec![];
     let mut deltav = vec![];
@@ -373,6 +378,76 @@ mod test {
                 *row_delta
             );
         }
+    }
+
+    #[test]
+    fn test_batch_random_ot_many_rejects_short_points() {
+        let s = Participant::from(0u32);
+        let r = Participant::from(1u32);
+        let ctx_s = Context::new();
+        let ctx_r = Context::new();
+
+        // The sender sends one point instead of two.
+        let fut_s = {
+            let ctx_s = ctx_s.clone();
+            async move {
+                let mut chan = ctx_s.private_channel(s, r);
+                let wait0 = chan.next_waitpoint();
+                let point = SerializablePoint::<Secp256k1>::from_projective(
+                    &k256::ProjectivePoint::GENERATOR,
+                );
+                chan.send(wait0, &vec![point]).await;
+                std::future::pending::<Result<(), ProtocolError>>().await
+            }
+        };
+        let res = run_two_party_protocol(
+            s,
+            r,
+            &mut make_protocol(ctx_s, fut_s),
+            &mut make_protocol(
+                ctx_r.clone(),
+                batch_random_ot_receiver_many::<Secp256k1, 2>(
+                    ctx_r.clone(),
+                    ctx_r.private_channel(r, s),
+                ),
+            ),
+        );
+        assert!(matches!(res, Err(ProtocolError::AssertionFailed(_))));
+    }
+
+    #[test]
+    fn test_batch_random_ot_many_sender_rejects_short_points() {
+        let s = Participant::from(0u32);
+        let r = Participant::from(1u32);
+        let ctx_s = Context::new();
+        let ctx_r = Context::new();
+
+        // The receiver sends one point instead of two for the first bit.
+        let fut_r = {
+            let ctx_r = ctx_r.clone();
+            async move {
+                let mut chan = ctx_r.private_channel(r, s).child(0);
+                let wait0 = chan.next_waitpoint();
+                let point = SerializablePoint::<Secp256k1>::from_projective(
+                    &k256::ProjectivePoint::GENERATOR,
+                );
+                chan.send(wait0, &vec![point]).await;
+                std::future::pending::<Result<(), ProtocolError>>().await
+            }
+        };
+        let res = run_two_party_protocol(
+            s,
+            r,
+            &mut make_protocol(
+                ctx_s.clone(),
+                batch_random_ot_sender_many::<Secp256k1, 2>(
+                    ctx_s.clone(),
+                    ctx_s.private_channel(s, r),
+                ),
+            ),
+            &mut make_protocol(ctx_r, fut_r),
+        );
+        assert!(matches!(res, Err(ProtocolError::AssertionFailed(_))));
     }
 
     #[test]

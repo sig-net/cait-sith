@@ -29,7 +29,11 @@ use elliptic_curve::{Field, Group};
 use rand_core::CryptoRngCore;
 use serde::{Deserialize, Serialize};
 
-use crate::{compat::CSCurve, math::Polynomial, protocol::Participant};
+use crate::{
+    compat::CSCurve,
+    math::Polynomial,
+    protocol::{Participant, ProtocolError},
+};
 
 /// Represents the public part of a triple.
 ///
@@ -143,6 +147,17 @@ pub fn deal_many<C: CSCurve, const N: usize>(
         batch.push((triple_pub, shares))
     }
     batch
+}
+
+/// Rejects a vector received from `from` unless it holds exactly `expected` elements.
+fn check_len<T>(v: &[T], expected: usize, from: Participant) -> Result<(), ProtocolError> {
+    if v.len() != expected {
+        return Err(ProtocolError::AssertionFailed(format!(
+            "expected {expected} elements from {from:?}, received {}",
+            v.len()
+        )));
+    }
+    Ok(())
 }
 
 mod batch_random_ot;
